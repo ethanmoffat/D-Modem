@@ -1006,6 +1006,8 @@ struct V34Pump : PumpBase<V34Pump, v34_state>, PcmFrames<V34Pump>,
 				   last failed with it) */
 	s32 quiet_blocks;       /* phase 2: blocks without the remote's tone */
 	s16 p2_gap;             /* waiting for INFO1a: 1 tone, 2 then a gap */
+	s32 info1_resend_ms;    /* INFO1c again without INFO1a (0: never) */
+	s16 info1_tries;
 	V92Up v92u;
 	u32 link_poll;          /* when to look for the DTE's retrain or
 				   renegotiation (MDMPRM_LINK_REQ) */
@@ -2086,13 +2088,20 @@ void V34Probe<P>::probe_init()
 				    0, 1, 1, 1, 1, 0, 0 };
 	f64 e = 0;
 	s16 i, k;
+	/* DSP_V34_PROBE_HF_DB=<dB>: the tones above 3300 Hz up, linearly
+	   to that at 3750 Hz (for an analogue modem that wants more of
+	   them before it accepts PCM) */
+	f64 hf_db = env_int("DSP_V34_PROBE_HF_DB", 0);
 	for (i = 0; i < PROBE_PERIOD; i++) {
 		f64 x = 0;
 		for (k = 0; k < static_cast<s16>(sizeof(f)) /
 					static_cast<s16>(sizeof(f[0]));
-		     k++)
-			x += (inv[k] ? -1 : 1) *
+		     k++) {
+			f64 g = f[k] > 3300 ?
+				pow(10, hf_db * (f[k] - 3300) / 450 / 20) : 1;
+			x += g * (inv[k] ? -1 : 1) *
 				cos(2 * M_PI * f[k] * i / V34_SRATE);
+		}
 		probe[i] = x;
 		e += x * x;
 	}
@@ -7061,6 +7070,7 @@ s16 V34Pump::handshake()
 		if (tone_blocks >= 3 || c >= ms2samples(2000, srate)) {
 			set_state(P2C_B3);
 			cc_tone();
+			info1_tries = 0;
 		}
 		break;
 	case P2C_B3:
@@ -7096,6 +7106,19 @@ s16 V34Pump::handshake()
 					"on\n");
 			}
 			retrain("the remote retrains in phase 2", RT_REMOTE);
+			break;
+		}
+		if (!ev_info1 && info1_resend_ms > 0 &&
+		    c >= ms2samples(info1_resend_ms, srate)) {
+			if (info1_tries < 3) {
+				info1_tries++;
+				DSP_DBG("v34: no INFO1a, INFO1c again (%d)\n",
+					info1_tries);
+				set_state(P2C_B3);
+				cc_tone();
+				break;
+			}
+			retrain("no INFO1a");
 			break;
 		}
 		/* symbol rate codes past the table (6 only for PCM: both
@@ -8819,6 +8842,10 @@ s16 V34Pump::start(struct modem *m, enum DP_ID id, s16 caller_, s32 srate_, s32 
 	preemph_force = static_cast<s16>(env_int("DSP_V34_PREEMPH", -1));
 	if (preemph_force > V34_PE_MAX)
 		preemph_force = V34_PE_MAX;
+	/* DSP_V34_INFO1_RESEND=<ms>, 0 for never: INFO1c again (3 times,
+	   then a retrain) when INFO1a does not come */
+	info1_resend_ms = env_int("DSP_V34_INFO1_RESEND", 600);
+	info1_tries = 0;
 	test_echo.init(pump_test_env("DSP_TEST_ECHO", caller_), line_rate);
 	/* test: DSP_V34_RENEG=<ms in data mode>:<N>[a|c]: a rate
 	   renegotiation to N * 2400 bit/s (what we receive) */

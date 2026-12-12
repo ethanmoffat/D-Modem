@@ -93,6 +93,14 @@ Before we added this recovery, we sent INFO0d again only after the quick connect
 
 `DSP_V34_LOSE_INFO0=[a|c]` sends our first INFO0 with an incorrect CRC bit, on the two sides, or only on the answerer or the caller. It is for tests: `V34LoseInfo0` of pump_test, and `agere_34_lose_info0`, `pctel_v90_lose_info0` and `hsf_v90_lose_info0` in interop_test. The Agere, SM56, PCTel and HSF modems, and the original library as caller, all recover with us. The original library as answerer accepts no INFO0c after a bad one. Its log has "info0 CRC not received properly" for each.
 
+### Recovery of a lost INFO1c
+
+The analogue modem of a V.90 call (the V.34 answerer in phase 2) can miss our INFO1c (INFO1d), and then it sends fill 1s on its carrier and waits until the call stops. An iMac G3's internal Conexant modem (firmware V2.300) did this on most calls through a Cisco PAP2T. In our traces, INFO1a comes 120 to 330 ms after our INFO1c. Thus, when no INFO1a comes 600 ms after our INFO1c, the caller sends tone B and INFO1c again (`no INFO1a, INFO1c again (n)` in the log). After 3 tries, it retrains. `DSP_V34_INFO1_RESEND=<ms>` sets the wait, and 0 turns the recovery off.
+
+### Probe tones above 3300 Hz
+
+Some analogue modems look at the level of the high L1/L2 tones to decide if the line is digital, and they ask for V.34 (INFO1a) or decline K56flex (INFO1c) when the tones near 3750 Hz are too low. The L1 of the iMac G3's Conexant modem came to us through a PAP2T 18 dB lower at 3750 Hz than at 3300 Hz (an XP laptop's modem on the same PAP2T, 14 dB), and that modem always chose V.34. `DSP_V34_PROBE_HF_DB=<dB>` puts the tones above 3300 Hz up, linearly in dB to the given value at 3750 Hz (the total level does not change). With 6 dB, that modem chooses V.90 (38666 bit/s on the same line where V.34 gave 33600 bit/s). The default is 0.
+
 ## Phases 3 and 4
 
 - **The sequences.** S, S-bar, PP, TRN, J, J', MP and E, as the original library sends them. TRN starts with a cleared scrambler, because the receiver of the original library trains on a copy of it.
