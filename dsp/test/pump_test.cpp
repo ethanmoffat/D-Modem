@@ -698,6 +698,122 @@ INSTANTIATE_TEST_SUITE_P(Lost, V34LoseInfo0, testing::Values("c", "a"),
 				   "answerers");
 	});
 
+/* the caller's first INFO1c lost (DSP_V34_LOSE_INFO1: its CRC wrong):
+   the answerer sends tone A until one comes, and the caller has no
+   INFO1a; the call with the resend of INFO1c at resend
+   (DSP_V34_INFO1_RESEND, ms), and its log */
+static LoopbackResult lose_info1(const char *resend, std::string *log)
+{
+	setenv("DSP_V34_LOSE_INFO1", "c", 1);
+	setenv("DSP_V34_INFO1_RESEND", resend, 1);
+	setenv("DSP_DEBUG", "2", 1);
+	testing::internal::CaptureStderr();
+	LoopbackResult r = loopback_run(line(8, 30, 20));
+	*log = testing::internal::GetCapturedStderr();
+	unsetenv("DSP_V34_LOSE_INFO1");
+	unsetenv("DSP_V34_INFO1_RESEND");
+	unsetenv("DSP_DEBUG");
+	dsplibs_debug_level = 0;
+	return r;
+}
+
+/* INFO1c again after 600 ms without INFO1a: connected both ways */
+TEST(V34LoseInfo1, CallerSendsItAgain)
+{
+	std::string log;
+	LoopbackResult r = lose_info1("600", &log);
+
+	EXPECT_NE(log.find("no INFO1a, INFO1c again (1)"), std::string::npos)
+		<< "no INFO1c again";
+	EXPECT_EQ(log.find("INFO1c again (2)"), std::string::npos);
+	EXPECT_FALSE(r.dp_failed) << "a pump ended with an error";
+	EXPECT_TRUE(r.side[0].ok()) << r.side[0].text("caller");
+	EXPECT_TRUE(r.side[1].ok()) << r.side[1].text("answerer");
+}
+
+/* without the resend (0) the caller waits for INFO1a, and the answerer
+   for INFO1c, until the call ends */
+TEST(V34LoseInfo1, NoResendNoConnect)
+{
+	std::string log;
+	LoopbackResult r = lose_info1("0", &log);
+
+	EXPECT_EQ(log.find("INFO1c again"), std::string::npos);
+	EXPECT_FALSE(r.side[0].connected);
+	EXPECT_FALSE(r.side[1].connected);
+}
+
+/* the caller's L1 and L2 as the answerer hears them on a flat line
+   (cfg.dump), with DSP_V34_PROBE_HF_DB=hf: the blocks of a probe period
+   that repeat the one before and have the 450 Hz tone; the 3750 Hz
+   tone over the 3300 Hz one, and the blocks' median power, in dB */
+static void probe_levels(const char *hf, f64 *tone_db, f64 *power_db)
+{
+	LoopbackConfig c = line(8, 50, 10);
+	c.flat = true;
+	c.dump = "probe_hf";
+	setenv("DSP_V34_PROBE_HF_DB", hf, 1);
+	loopback_run(c);
+	unsetenv("DSP_V34_PROBE_HF_DB");
+
+	std::vector<s16> x;
+	if (FILE *f = fopen("probe_hf.a", "rb")) {
+		s16 b[256];
+		size_t n;
+		while ((n = fread(b, sizeof(s16), 256, f)) > 0)
+			x.insert(x.end(), b, b + n);
+		fclose(f);
+	}
+	remove("probe_hf.a");
+	remove("probe_hf.c");
+
+	const int N = 64;
+	std::vector<f64> pw;
+	f64 t3300 = 0, t3750 = 0;
+	/* a tone's power at 150 * k Hz in the block at */
+	auto tone = [&x](size_t at, int k) {
+		f64 re = 0, im = 0;
+		for (int i = 0; i < N; i++) {
+			re += x[at + i] * cos(2 * M_PI * k * i / N);
+			im += x[at + i] * sin(2 * M_PI * k * i / N);
+		}
+		return (re * re + im * im) * 2 / (N * N);
+	};
+	for (size_t at = N; at + N <= x.size(); at += N) {
+		f64 e = 0, d = 0;
+		for (int i = 0; i < N; i++) {
+			f64 v = x[at + i], u = x[at + i - N];
+			e += v * v;
+			d += (v - u) * (v - u);
+		}
+		e /= N;
+		if (e <= 0 || d / N > e * 1e-3 || tone(at, 3) < e * 0.01)
+			continue;
+		t3300 += tone(at, 22);
+		t3750 += tone(at, 25);
+		pw.push_back(10 * log10(e));
+	}
+	ASSERT_GT(pw.size(), 20u) << "no L1 or L2";
+	std::sort(pw.begin(), pw.end());
+	*tone_db = 10 * log10(t3750 / t3300);
+	*power_db = pw[pw.size() / 2];
+}
+
+/* DSP_V34_PROBE_HF_DB=12: the 3750 Hz tone 12 dB up on the 3300 Hz one,
+   the probe's power the same */
+TEST(V34ProbeHf, HighTonesUp)
+{
+	f64 tone0 = 0, power0 = 0, tone12 = 0, power12 = 0;
+	probe_levels("0", &tone0, &power0);
+	probe_levels("12", &tone12, &power12);
+
+	printf("3750 Hz over 3300 Hz: %.1f dB, %.1f dB; power %.1f dB, "
+	       "%.1f dB\n", tone0, tone12, power0, power12);
+	EXPECT_NEAR(tone0, 0, 1);
+	EXPECT_NEAR(tone12 - tone0, 12, 1);
+	EXPECT_NEAR(power12, power0, 0.5);
+}
+
 /* precoding (from a gain of 0.3 dB on, DSP_V34_PRECODE_MIN) on a line
    too noisy for the training to keep a good equalizer, and a
    renegotiation (DSP_V34_RENEG): the precoder's 1 + H(z) goes into the

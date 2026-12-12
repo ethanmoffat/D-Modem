@@ -1008,6 +1008,7 @@ struct V34Pump : PumpBase<V34Pump, v34_state>, PcmFrames<V34Pump>,
 	s16 p2_gap;             /* waiting for INFO1a: 1 tone, 2 then a gap */
 	s32 info1_resend_ms;    /* INFO1c again without INFO1a (0: never) */
 	s16 info1_tries;
+	s16 lose_info1;         /* test: our first INFO1c spoilt */
 	V92Up v92u;
 	u32 link_poll;          /* when to look for the DTE's retrain or
 				   renegotiation (MDMPRM_LINK_REQ) */
@@ -1342,6 +1343,11 @@ void V34Pump::make_info1c(BitQ *q)
 	/* frequency offset: K56flex's analogue modem says so with 1 */
 	q->put(k56c_on ? 1 : 0, 10);
 	q->info_end();
+	/* test: the first one lost (its CRC's last bit wrong) */
+	if (lose_info1) {
+		lose_info1 = 0;
+		q->b[q->n - 5] ^= 1;
+	}
 }
 
 /* our INFO1a (Table 16/V.34), the answerer's: the symbol rates
@@ -8846,6 +8852,9 @@ s16 V34Pump::start(struct modem *m, enum DP_ID id, s16 caller_, s32 srate_, s32 
 	   then a retrain) when INFO1a does not come */
 	info1_resend_ms = env_int("DSP_V34_INFO1_RESEND", 600);
 	info1_tries = 0;
+	/* test: DSP_V34_LOSE_INFO1: our first INFO1c with a bad CRC, lost
+	   to the answerer (the caller's INFO1c again) */
+	lose_info1 = pump_test_env("DSP_V34_LOSE_INFO1", caller_) != nullptr;
 	test_echo.init(pump_test_env("DSP_TEST_ECHO", caller_), line_rate);
 	/* test: DSP_V34_RENEG=<ms in data mode>:<N>[a|c]: a rate
 	   renegotiation to N * 2400 bit/s (what we receive) */
